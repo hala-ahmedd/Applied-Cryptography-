@@ -1,8 +1,7 @@
-"""Length-prefixed TCP messages and AES-GCM encrypted session packets."""
-
 import base64
 import binascii
 import json
+import hashlib
 import time
 
 import aes_gcm
@@ -10,6 +9,10 @@ import pki
 
 MAX_PACKET = 65000
 MAX_MESSAGES_PER_SESSION = 2 ** 32
+
+
+def key_fingerprint(key):
+    return hashlib.sha256(key).hexdigest()[:16]
 
 
 def _reject_duplicate_fields(pairs):
@@ -29,7 +32,6 @@ def read_json_bytes(data):
 
 
 def read_exactly(sock, size, deadline):
-    """Read TCP bytes with an absolute deadline, not a reset-on-each-recv timer."""
     data = bytearray()
     while len(data) < size:
         remaining = deadline - time.monotonic()
@@ -76,22 +78,27 @@ def b64decode(value):
 
 
 class SecureSession:
-    def __init__(self, send_key, receive_key, send_direction, receive_direction, transcript_hash):
+    def __init__(self, send_key, receive_key, send_direction, receive_direction,
+                 transcript_hash, epoch=0, server_public=None):
         self.send_key = send_key
         self.receive_key = receive_key
         self.send_direction = send_direction
         self.receive_direction = receive_direction
         self.transcript_hash = transcript_hash
+        self.epoch = epoch
+        self.server_public = server_public
         self.send_sequence = 0
         self.receive_sequence = 0
+        self.transactions_since_rekey = 0
 
     def _aad(self, direction, sequence):
-        return (b"M3-v1|" + direction.encode("ascii") + b"|" +
-                self.transcript_hash + sequence.to_bytes(8, "big"))
+        return (b"M3M4-v1|" + str(self.epoch).encode("ascii") + b"|" +
+                direction.encode("ascii") + b"|" + self.transcript_hash +
+                sequence.to_bytes(8, "big"))
 
     def send(self, sock, payload):
         if self.send_sequence >= MAX_MESSAGES_PER_SESSION:
-            raise ValueError("Session sequence exhausted: reconnect.")
+            raise ValueError("Session sequence exhausted: rekey or reconnect.")
         seq = self.send_sequence
         nonce = seq.to_bytes(12, "big")
         plaintext = pki.canonical(payload)

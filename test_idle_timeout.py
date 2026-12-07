@@ -1,4 +1,3 @@
-"""Regression test: an interactive user can pause >5 s after the handshake."""
 import socket
 import threading
 import time

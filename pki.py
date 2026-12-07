@@ -1,9 +1,3 @@
-"""X.509 PKI verification via OpenSSL command-line (no Python crypto package).
-
-OpenSSL verifies the X.509 chain, server hostname, validity and purpose;
-our educational RSA verifier checks the RSA-PSS signature over the DHE transcript.
-"""
-
 import json
 from pathlib import Path
 import shutil
@@ -86,7 +80,6 @@ def _decode_rsa_public_der(data):
 
 
 def verify_server_certificate(server_certificate_pem, trusted_root_pem):
-    """Return verified RSA public key. Root is client-local; NEVER accept network root."""
     if not isinstance(server_certificate_pem, str) or not isinstance(trusted_root_pem, str):
         raise ValueError("Invalid X.509 PEM certificate format")
     if not ("-----BEGIN CERTIFICATE-----" in server_certificate_pem
@@ -100,7 +93,7 @@ def verify_server_certificate(server_certificate_pem, trusted_root_pem):
         root = folder / "ca.pem"
         cert.write_text(server_certificate_pem, encoding="ascii")
         root.write_text(trusted_root_pem, encoding="ascii")
-        # Validates trusted CA, signatures, expiration, SAN hostname, serverAuth usage.
+
         openssl("verify", "-no-CApath", "-no-CAstore", "-CAfile", root,
                 "-purpose", "sslserver", "-verify_hostname", SERVER_NAME, cert)
         pem_public = openssl("x509", "-in", cert, "-pubkey", "-noout")

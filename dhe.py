@@ -1,5 +1,3 @@
-"""Ephemeral finite-field Diffie-Hellman (RFC 3526, 2048-bit MODP group 14)."""
-
 import hashlib
 import hmac
 import secrets
@@ -15,7 +13,7 @@ C2007CB8 A163BF05 98DA4836 1C55D39A 69163FA8 FD24CF5F
 670C354E 4ABC9804 F1746C08 CA18217C 32905E46 2E36CE3B
 E39E772C 180E8603 9B2783A2 EC07A28F B5C55DF0 6F4C52C9
 DE2BCBF6 95581718 3995497C EA956AE5 15D22618 98FA0510
-15728E5A 8AACAA68 FFFFFFFF FFFFFFFF  
+15728E5A 8AACAA68 FFFFFFFF FFFFFFFF
 """.replace(" ", "").replace("\n", ""), 16)
 G = 2
 Q = (P - 1) // 2
@@ -42,7 +40,6 @@ def shared_secret(private, peer_public_hex):
 
 
 def derive_keys(secret, client_nonce, server_nonce, transcript_hash):
-    """HKDF-SHA256: independent 32-byte client->server and server->client keys."""
     salt = hashlib.sha256(b"M3 HKDF salt" + client_nonce + server_nonce).digest()
     prk = hmac.new(salt, secret, hashlib.sha256).digest()
     info = b"Milestone3 signed DH AES256 GCM v1" + transcript_hash

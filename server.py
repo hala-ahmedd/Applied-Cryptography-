@@ -1,11 +1,11 @@
-"""Milestone 3 banking server: authenticated DHE and verified transaction signing."""
-
 from datetime import datetime, timezone
-import socket
 import select
-import threading
+import socket
+import time
+import uuid
 
 import handshake
+import integrity_log
 import pki
 import protocol
 import rsa_crypto
@@ -13,11 +13,12 @@ import rsa_crypto
 HOST = "127.0.0.1"
 PORT = 5000
 MAX_TRANSACTION_BYTES = 4096
-IDLE_SESSION_TIMEOUT = 300  # Allow five minutes to type the next transaction.
+IDLE_SESSION_TIMEOUT = 300
+REKEY_AFTER_TRANSACTIONS = 3
+INTEGRITY_POLL_INTERVAL = 1.0
 
 
 def validate_transaction(payload, trusted_clients, used_ids):
-    """Verify signatory and exact signed transaction before accepting anything."""
     try:
         if payload.get("type") != "signed_transaction":
             return False, "Expected signed transaction."
@@ -55,44 +56,92 @@ def validate_transaction(payload, trusted_clients, used_ids):
         return False, "Malformed or invalid signed transaction."
 
 
-def handle_connection(sock, server_private, server_certificate, trusted_clients, used_ids):
+def _log_transaction(log, payload, status, result_message):
+    txn = payload.get("transaction", {}) if isinstance(payload, dict) else {}
+    if not isinstance(txn, dict):
+        txn = {}
+    transaction_id = txn.get("transaction_id") or uuid.uuid4().hex
+    sender_id = txn.get("sender_id") or "unknown"
+    message = txn.get("message")
+    if not isinstance(message, str) or not message:
+        message = result_message
+    log.append(transaction_id, sender_id, status, message)
+
+
+def handle_connection(sock, server_private, server_certificate, trusted_clients, used_ids, log):
     sock.settimeout(5)
     session = handshake.server_handshake(sock, server_private, server_certificate)
     print("Signed DH handshake completed; AES-256-GCM active.")
+    idle_deadline = time.monotonic() + IDLE_SESSION_TIMEOUT
     while True:
-        # Wait for a transaction to START without applying the five-second packet
-        # deadline while the person is still typing at the client terminal.
-        # Once bytes arrive, session.receive() retains the original five-second
-        # deadline to receive the complete length-prefixed message.
-        readable, _, _ = select.select([sock], [], [], IDLE_SESSION_TIMEOUT)
-        if not readable:
+        valid, detail = log.verify()
+        if not valid:
+            print("ALERT: TRANSACTION LOG INTEGRITY FAILURE:", detail)
+            raise integrity_log.IntegrityError(detail)
+        remaining = idle_deadline - time.monotonic()
+        if remaining <= 0:
             print("Idle session closed after five minutes without a transaction.")
             return
+        readable, _, _ = select.select(
+            [sock], [], [], min(INTEGRITY_POLL_INTERVAL, remaining)
+        )
+        if not readable:
+            continue
         try:
             payload = session.receive(sock)
         except ConnectionError:
             return
+        idle_deadline = time.monotonic() + IDLE_SESSION_TIMEOUT
+        if payload.get("type") == "rekey_request":
+            old_send = protocol.key_fingerprint(session.send_key)
+            old_receive = protocol.key_fingerprint(session.receive_key)
+            session = handshake.server_rekey(sock, session, server_private, server_certificate, payload)
+            new_send = protocol.key_fingerprint(session.send_key)
+            new_receive = protocol.key_fingerprint(session.receive_key)
+            print(f"Server send-key fingerprint: {old_send} -> {new_send}")
+            print(f"Server receive-key fingerprint: {old_receive} -> {new_receive}")
+            print(f"PASS: authenticated session-key rotation completed (epoch {session.epoch}).")
+            continue
+        if session.transactions_since_rekey >= REKEY_AFTER_TRANSACTIONS:
+            raise ValueError("Session key rotation is required before another transaction.")
         good, message = validate_transaction(payload, trusted_clients, used_ids)
+        status = "ACCEPTED" if good else "REJECTED"
+        try:
+            _log_transaction(log, payload, status, message)
+        except integrity_log.IntegrityError as exc:
+            print("ALERT: TRANSACTION LOG INTEGRITY FAILURE:", exc)
+            raise
+        session.transactions_since_rekey += 1
         if good:
             print("ACCEPTED:", message)
         else:
             print("REJECTED:", message)
-        session.send(sock, {"type": "receipt", "status": "ACCEPTED" if good else "REJECTED",
-                            "message": message})
+        session.send(sock, {"type": "receipt", "status": status, "message": message})
 
 
 def run_server(host=HOST, port=PORT, stop_event=None):
     server_private = pki.load_json(pki.KEYS / "server_private.json")
+    server_public = rsa_crypto.public_from_private(server_private)
     server_cert = pki.load_pem(pki.CERTS / "server_cert.pem")
     trusted_clients = pki.load_json(pki.TRUST / "authorized_clients.json")
-    used_ids = set()  # In-memory replay protection (not persistent across restarts).
+    used_ids = set()
+    log = integrity_log.IntegrityLog(server_private, server_public)
+    valid, detail = log.verify()
+    if not valid:
+        print("ALERT: TRANSACTION LOG INTEGRITY FAILURE:", detail)
+        raise integrity_log.IntegrityError(detail)
+    print("PASS:", detail)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((host, port))
         listener.listen(5)
-        listener.settimeout(0.3)
-        print(f"Legacy Bank Milestone 3 server listening at {host}:{listener.getsockname()[1]}")
+        listener.settimeout(INTEGRITY_POLL_INTERVAL)
+        print(f"Legacy Bank Milestone 3+4 server listening at {host}:{listener.getsockname()[1]}")
         while stop_event is None or not stop_event.is_set():
+            valid, detail = log.verify()
+            if not valid:
+                print("ALERT: TRANSACTION LOG INTEGRITY FAILURE:", detail)
+                return
             try:
                 sock, addr = listener.accept()
             except socket.timeout:
@@ -100,7 +149,12 @@ def run_server(host=HOST, port=PORT, stop_event=None):
             with sock:
                 print("Connected:", addr)
                 try:
-                    handle_connection(sock, server_private, server_cert, trusted_clients, used_ids)
+                    handle_connection(sock, server_private, server_cert, trusted_clients,
+                                      used_ids, log)
+                except integrity_log.IntegrityError as exc:
+                    print("ALERT: TRANSACTION LOG INTEGRITY FAILURE:", exc)
+                    print("Server is stopping to prevent further unlogged transactions.")
+                    return
                 except (OSError, ValueError, KeyError, ConnectionError) as exc:
                     print("Connection rejected/closed:", exc)
                 print("Ready for next client.")
@@ -111,6 +165,9 @@ def main():
         run_server()
     except FileNotFoundError:
         print("PKI files missing. Run: python pki_setup.py")
+    except integrity_log.IntegrityError as exc:
+        print("ALERT: TRANSACTION LOG INTEGRITY FAILURE:", exc)
+        print("Server refused to start.")
     except KeyboardInterrupt:
         print("\nServer stopped.")
     except OSError as exc:

@@ -1,14 +1,14 @@
-"""Generate real X.509 CA and server cert with OpenSSL CLI. Educational only."""
 from pathlib import Path
 import json
 import shutil
 import tempfile
 
 import pki
+import rsa_crypto
+import integrity_log
 
 
 def _read_private_key_as_json(pem):
-    """Read PKCS#1 RSA private-key components from OpenSSL's DER output."""
     data = pki.openssl("rsa", "-in", pem, "-traditional", "-outform", "DER")
     seq, end = pki._der_tlv(data, 0, 0x30)
     if end != len(data):
@@ -37,21 +37,16 @@ def setup():
         pki.TRUST / "ca_root.pem", pki.TRUST / "authorized_clients.json",
     ]
     if all(path.exists() for path in required):
+        ca_private = pki.load_json(pki.KEYS / "ca_private.json")
+        _save_json(pki.TRUST / "ca_public.json", rsa_crypto.public_from_private(ca_private))
         print("X.509 setup already complete; preserving existing identities.")
+        print("PASS: trusted CA public key is available for signed audit evidence.")
         return
     if any(path.suffix == ".pem" and path.exists() for path in required):
         raise RuntimeError("Partial X.509 setup: back up and repair missing files before retrying.")
     for folder in [pki.KEYS, pki.CERTS, pki.TRUST]:
         folder.mkdir(parents=True, exist_ok=True)
 
-    # Preserve any original JSON identities before replacing them with new RSA key pairs.
-    for folder in [pki.KEYS, pki.CERTS, pki.TRUST]:
-        old = [p for p in folder.glob("*.json")]
-        if old:
-            backup = folder / "legacy_json_backup"
-            backup.mkdir(exist_ok=True)
-            for item in old:
-                shutil.copy2(item, backup / item.name)
     print("Generating three new RSA-2048 key pairs with OpenSSL...")
     for name in ["ca", "server", "client"]:
         pki.openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
@@ -81,17 +76,22 @@ def setup():
                     "-out", pki.CERTS / "server_cert.pem", "-days", "365", "-sha256",
                     "-extfile", ext, "-extensions", "v3_server")
     shutil.copyfile(pki.CERTS / "ca_root.pem", pki.TRUST / "ca_root.pem")
+    ca_private = pki.load_json(pki.KEYS / "ca_private.json")
+    _save_json(pki.TRUST / "ca_public.json", rsa_crypto.public_from_private(ca_private))
     private_client = pki.load_json(pki.KEYS / "client_private.json")
     _save_json(pki.TRUST / "authorized_clients.json",
                {pki.CLIENT_NAME: {"n": private_client["n"], "e": private_client["e"]}})
-    # Demonstrate chain validity and matching server key before reporting success.
+
     public = pki.verify_server_certificate(pki.load_pem(pki.CERTS / "server_cert.pem"),
                                            pki.load_pem(pki.TRUST / "ca_root.pem"))
     private_server = pki.load_json(pki.KEYS / "server_private.json")
     assert public == {"n": private_server["n"], "e": private_server["e"]}
+    integrity_log.IntegrityLog(
+        private_server, rsa_crypto.public_from_private(private_server), initialize=True
+    )
     print("PASS: X.509 root CA, CA-signed server certificate and hostname check")
-    print("New RSA identities active. Old JSON identities backed up inside excluded folders.")
-    print("Keep the entire keys/ directory and trust files out of public GitHub.")
+    print("PASS: initial signed transaction-log checkpoint created")
+    print("New RSA identities active. Keep the keys folder private and do not commit it.")
 
 
 if __name__ == "__main__":

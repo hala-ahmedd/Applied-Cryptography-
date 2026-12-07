@@ -1,7 +1,3 @@
-"""RSA, PKI, DHE, HKDF and AES-GCM unit tests (standard library only)."""
-
-import json
-
 import aes_gcm
 import dhe
 import pki
@@ -9,14 +5,14 @@ import rsa_crypto
 
 
 def run():
-    # Run pki_setup.py first. Real 2048-bit identities loaded from disk.
+
     ca = pki.load_pem(pki.TRUST / "ca_root.pem")
     server = pki.load_pem(pki.CERTS / "server_cert.pem")
     srv_priv = pki.load_json(pki.KEYS / "server_private.json")
     cli_priv = pki.load_json(pki.KEYS / "client_private.json")
 
     assert pki.verify_server_certificate(server, ca) == rsa_crypto.public_from_private(srv_priv)
-    # A certificate's Base64 body is modified, invalidating the certificate.
+
     forged = server.replace("-----BEGIN CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\nX", 1)
     try:
         pki.verify_server_certificate(forged, ca)

@@ -1,5 +1,3 @@
-"""Run: python test_aes_gcm.py. Requires only Python standard library."""
-
 from aes_gcm import AES256, encrypt, decrypt
 
 

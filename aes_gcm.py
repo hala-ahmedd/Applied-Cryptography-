@@ -1,9 +1,3 @@
-"""Educational pure-Python AES-256-GCM implementation. Not for real banking use.
-
-No third-party cryptographic packages. Uses only Python's secrets module
-for OS-backed random nonces and hmac.compare_digest for tag comparison.
-"""
-
 import hmac
 import secrets
 
@@ -29,13 +23,11 @@ e1 f8 98 11 69 d9 8e 94 9b 1e 87 e9 ce 55 28 df
 
 
 def _xtime(value):
-    """Multiply an AES byte by x in GF(2^8)."""
     shifted = value << 1
     return ((shifted ^ 0x11B) if value & 0x80 else shifted) & 0xFF
 
 
 def _round_keys(key):
-    """Turn a 32-byte AES-256 key into 15 round keys of 16 bytes each."""
     if not isinstance(key, bytes) or len(key) != 32:
         raise ValueError("AES-256 key must contain exactly 32 bytes.")
 
@@ -97,7 +89,6 @@ class AES256:
 
 
 def _multiply_gf128(x, y):
-    """The finite-field multiplication used by GCM's authentication step."""
     result = 0
     reduction = 0xE1000000000000000000000000000000
     for bit in range(128):
@@ -108,7 +99,6 @@ def _multiply_gf128(x, y):
 
 
 def _ghash(hash_key, aad, ciphertext):
-    """Authenticate AAD, ciphertext and both byte lengths using GHASH."""
     value = 0
     for data in (aad, ciphertext):
         for start in range(0, len(data), 16):
@@ -119,7 +109,6 @@ def _ghash(hash_key, aad, ciphertext):
 
 
 def _counter_crypt(aes, start_counter, data):
-    """Encrypt or decrypt without padding: XOR each block with AES(counter)."""
     counter = int.from_bytes(start_counter, "big")
     result = bytearray()
     for start in range(0, len(data), 16):
@@ -143,7 +132,6 @@ def _validate(key, nonce, aad, data):
 
 
 def encrypt(key, plaintext, aad=b"", nonce=None):
-    """Return (nonce, ciphertext, tag). Never reuse a nonce with the same key."""
     if nonce is None:
         nonce = secrets.token_bytes(12)
     _validate(key, nonce, aad, plaintext)
@@ -158,7 +146,6 @@ def encrypt(key, plaintext, aad=b"", nonce=None):
 
 
 def decrypt(key, nonce, ciphertext, tag, aad=b""):
-    """Verify the 16-byte authentication tag before releasing any plaintext."""
     _validate(key, nonce, aad, ciphertext)
     if not isinstance(tag, bytes) or len(tag) != 16:
         raise ValueError("GCM authentication tag must be exactly 16 bytes.")
